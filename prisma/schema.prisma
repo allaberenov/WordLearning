@@ -46,6 +46,14 @@ enum TeacherStudentStatus {
   REMOVED
 }
 
+enum PracticeLessonStatus {
+  GENERATING
+  ACTIVE
+  COMPLETED
+  ABANDONED
+  FAILED
+}
+
 model User {
   id           String        @id @default(uuid())
   email        String        @unique @db.VarChar(320)
@@ -56,11 +64,14 @@ model User {
   updatedAt    DateTime      @updatedAt
   decks        Deck[]
   reviews      Review[]
+  practiceLessons PracticeLesson[]
   sessions     Session[]
   settings     UserSettings?
   teacherLinks TeacherStudent[] @relation("TeacherLinks")
   studentLinks TeacherStudent[] @relation("StudentLinks")
   assignedDecks Deck[]          @relation("AssignedDecks")
+  telegramAccount TelegramAccount?
+  telegramLink TelegramLink?
 
   @@index([createdAt])
 }
@@ -107,6 +118,7 @@ model Deck {
   user                User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   assignedByTeacher   User?     @relation("AssignedDecks", fields: [assignedByTeacherId], references: [id], onDelete: SetNull)
   cards               Card[]
+  practiceLessons     PracticeLesson[]
 
   @@index([userId, name])
   @@index([userId, createdAt])
@@ -117,6 +129,7 @@ model Deck {
 model Card {
   id             String    @id @default(uuid())
   deckId         String
+  revision       Int       @default(0)
   word           String    @db.VarChar(160)
   normalizedWord String    @db.VarChar(160)
   meaningIndex   Int       @default(0)
@@ -144,6 +157,30 @@ model Card {
   @@index([deckId, state])
   @@index([deckId, dueAt])
   @@index([normalizedWord])
+}
+
+model PracticeLesson {
+  id            String               @id @default(uuid())
+  userId        String
+  deckId        String
+  requestId     String
+  status        PracticeLessonStatus @default(GENERATING)
+  exercises     Json?
+  results       Json                 @default("[]")
+  version       Int                  @default(0)
+  position      Int                  @default(0)
+  dialogueNode  Int?
+  dialogueOk    Boolean              @default(true)
+  usedHint      Boolean              @default(false)
+  lastRequestId String?
+  reply         Json?
+  createdAt     DateTime             @default(now())
+  user          User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  deck          Deck                 @relation(fields: [deckId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, requestId])
+  @@index([userId, status])
+  @@index([userId, deckId, createdAt])
 }
 
 model Review {
@@ -196,4 +233,42 @@ model TeacherStudent {
   @@index([teacherId, status])
   @@index([studentId, status])
   @@index([requestedAt])
+}
+
+model TelegramAccount {
+  userId         String @id
+  telegramUserId String @unique
+  chatId         String
+  displayName    String
+  sessionId      String @unique @default(uuid())
+  state          Json   @default("{}")
+  defaultDeckId  String?
+  inboxDeckId    String?
+  user           User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model TelegramLink {
+  userId         String   @id
+  tokenHash      String   @unique
+  expiresAt      DateTime
+  telegramUserId String?
+  chatId         String?
+  displayName    String?
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model TelegramJob {
+  id             String   @id @default(uuid())
+  updateId       String?  @unique
+  kind           String   @default("update")
+  payload        Json?
+  actions        Json?
+  ownerSessionId String?
+  cursor         Int      @default(0)
+  status         String   @default("pending")
+  availableAt    DateTime @default(now()) @db.Timestamptz(3)
+  attempts       Int      @default(0)
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([status, kind, availableAt, createdAt])
 }

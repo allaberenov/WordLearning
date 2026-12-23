@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { BookOpen, Clock, GraduationCap, Layers3, Play, PlusCircle, RotateCcw } from "lucide-react";
+import { BookOpen, Clock, GraduationCap, Layers3, Play, PlusCircle, RotateCcw, Sparkles } from "lucide-react";
 import { AddWordDialog } from "@/components/cards/add-word-dialog";
 import { CardTable } from "@/components/cards/card-table";
 import { DeckFilters } from "@/components/cards/deck-filters";
@@ -122,6 +122,12 @@ export default async function DeckPage({
           ) : null}
         </div>
         <div className="flex flex-wrap gap-2">
+          <Button asChild variant="outline">
+            <Link href={`/practice?deckId=${data.deck.id}`}>
+              <Sparkles className="h-4 w-4" />
+              Начать урок
+            </Link>
+          </Button>
           <Button asChild>
             <Link href={`/review?deckId=${data.deck.id}`}>
               <Play className="h-4 w-4" />

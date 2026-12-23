@@ -2,8 +2,7 @@ import { apiOk, handleApiError, readJson } from "@/lib/api";
 import { requireApiUser } from "@/lib/auth";
 import { assertDeckOwner } from "@/lib/decks";
 import { findDuplicateCard } from "@/lib/cards";
-import { generateVocabularyCard, getCachedVocabularyCard } from "@/lib/openai";
-import { requireGenerationRateLimit } from "@/lib/rate-limit";
+import { generateVocabularyCardForUser } from "@/lib/openai";
 import { generateWordSchema } from "@/lib/schemas";
 import { normalizeWord } from "@/lib/utils";
 
@@ -29,23 +28,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const cachedCard = await getCachedVocabularyCard(input.input);
-    if (cachedCard) {
-      const duplicate = await findDuplicateCard(input.deckId, normalizeWord(cachedCard.normalizedWord));
-      return apiOk({
-        card: cachedCard,
-        duplicate: duplicate
-          ? {
-              cardId: duplicate.id,
-              word: duplicate.word
-            }
-          : null,
-        source: "cache"
-      });
-    }
-
-    requireGenerationRateLimit(user.id, request);
-    const card = await generateVocabularyCard(input.input);
+    const { card, source } = await generateVocabularyCardForUser(user.id, input.input);
     const duplicate = await findDuplicateCard(input.deckId, normalizeWord(card.normalizedWord));
     return apiOk({
       card,
@@ -55,7 +38,7 @@ export async function POST(request: Request) {
             word: duplicate.word
           }
         : null,
-      source: "provider"
+      source
     });
   } catch (error) {
     return handleApiError(error);

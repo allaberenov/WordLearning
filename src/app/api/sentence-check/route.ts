@@ -13,7 +13,7 @@ export async function POST(request: Request) {
     const input = await readJson(request, sentenceCheckRequestSchema, { maxBytes: 2_000 });
     const card = await assertCardOwner(user.id, input.cardId);
 
-    requireGenerationRateLimit(user.id, request);
+    requireGenerationRateLimit(user.id);
 
     const result = await checkVocabularySentence({
       word: card.word,

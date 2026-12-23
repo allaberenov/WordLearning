@@ -4,14 +4,16 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { requireUser } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
 import { getOrCreateSettings } from "@/lib/settings";
 import { listActiveTeachers } from "@/lib/teacher";
 
 export default async function SettingsPage() {
   const user = await requireUser();
-  const [settings, activeTeachers] = await Promise.all([
+  const [settings, activeTeachers, userCount] = await Promise.all([
     getOrCreateSettings(user.id, user.timezone),
-    listActiveTeachers(user.id)
+    listActiveTeachers(user.id),
+    prisma.user.count()
   ]);
 
   return (
@@ -51,6 +53,7 @@ export default async function SettingsPage() {
               </div>
               <div className="min-w-0">
                 <div className="font-medium">Новости</div>
+                <p className="mt-1 text-sm font-medium">{`Нас уже ${userCount.toLocaleString("ru-RU")}`}</p>
                 <p className="mt-1 text-sm text-muted-foreground">
                   Подпишитесь на канал и следите за актуальными обновлениями приложения.
                 </p>

@@ -13,8 +13,8 @@ function deckOrderBy(sort: DeckSort): Prisma.DeckOrderByWithRelationInput[] {
   return [{ createdAt: "desc" }];
 }
 
-export async function assertDeckOwner(userId: string, deckId: string) {
-  const deck = await prisma.deck.findFirst({
+export async function assertDeckOwner(userId: string, deckId: string, db: Prisma.TransactionClient = prisma) {
+  const deck = await db.deck.findFirst({
     where: { id: deckId, userId }
   });
   if (!deck) {

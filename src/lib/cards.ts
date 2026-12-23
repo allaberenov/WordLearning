@@ -5,8 +5,8 @@ import { generatedCardSchema, type GeneratedCardInput } from "@/lib/schemas";
 import { normalizeWord } from "@/lib/utils";
 import { assertDeckOwner } from "@/lib/decks";
 
-export async function findDuplicateCard(deckId: string, normalizedWord: string) {
-  return prisma.card.findFirst({
+export async function findDuplicateCard(deckId: string, normalizedWord: string, db: Prisma.TransactionClient = prisma) {
+  return db.card.findFirst({
     where: { deckId, normalizedWord },
     orderBy: { meaningIndex: "asc" }
   });
@@ -15,12 +15,13 @@ export async function findDuplicateCard(deckId: string, normalizedWord: string) 
 export async function createCardFromGenerated(
   userId: string,
   deckId: string,
-  input: GeneratedCardInput & { allowDuplicate?: boolean }
+  input: GeneratedCardInput & { allowDuplicate?: boolean },
+  db: Prisma.TransactionClient = prisma
 ) {
-  await assertDeckOwner(userId, deckId);
+  await assertDeckOwner(userId, deckId, db);
   const payload = generatedCardSchema.parse(input);
   const normalizedWord = normalizeWord(payload.normalizedWord || payload.word);
-  const existing = await findDuplicateCard(deckId, normalizedWord);
+  const existing = await findDuplicateCard(deckId, normalizedWord, db);
 
   if (existing && !input.allowDuplicate) {
     throw new ApiError(
@@ -32,13 +33,13 @@ export async function createCardFromGenerated(
   }
 
   const meaningIndex = existing
-    ? ((await prisma.card.aggregate({
+    ? ((await db.card.aggregate({
         where: { deckId, normalizedWord },
         _max: { meaningIndex: true }
       }))._max.meaningIndex ?? 0) + 1
     : 0;
 
-  return prisma.card.create({
+  return db.card.create({
     data: {
       deckId,
       word: payload.word,
@@ -74,6 +75,7 @@ export async function updateCard(userId: string, cardId: string, data: Partial<G
   if (data.translations !== undefined) patch.translations = data.translations;
   if (data.definitionEn !== undefined) patch.definitionEn = data.definitionEn;
   if (data.examples !== undefined) patch.examples = data.examples;
+  if (Object.keys(patch).length > 0) patch.revision = { increment: 1 };
 
   return prisma.card.update({
     where: { id: cardId },
@@ -96,7 +98,7 @@ export async function moveCard(userId: string, cardId: string, targetDeckId: str
 
   return prisma.card.update({
     where: { id: cardId },
-    data: { deckId: targetDeckId, meaningIndex: 0 }
+    data: { deckId: targetDeckId, meaningIndex: 0, revision: { increment: 1 } }
   });
 }
 
@@ -105,6 +107,7 @@ export async function resetCardProgress(userId: string, cardId: string) {
   return prisma.card.update({
     where: { id: cardId },
     data: {
+      revision: { increment: 1 },
       dueAt: new Date(),
       lastReviewedAt: null,
       state: "NEW",

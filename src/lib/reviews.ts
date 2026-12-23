@@ -1,4 +1,4 @@
-import type { Card, UserSettings } from "@prisma/client";
+import type { Card, Prisma, UserSettings } from "@prisma/client";
 import { ApiError } from "@/lib/api";
 import { prisma } from "@/lib/prisma";
 import { startOfDayInTimeZone, endOfDayInTimeZone } from "@/lib/date";
@@ -20,36 +20,10 @@ function toSchedulableCard(card: Card): SchedulableCard {
   };
 }
 
-async function getTodayReviewCount(userId: string, timezone: string) {
-  const now = new Date();
-  return prisma.review.count({
-    where: {
-      userId,
-      reviewedAt: {
-        gte: startOfDayInTimeZone(now, timezone),
-        lte: endOfDayInTimeZone(now, timezone)
-      }
-    }
-  });
-}
-
-async function getTodayNewReviewCount(userId: string, timezone: string) {
-  const now = new Date();
-  return prisma.review.count({
-    where: {
-      userId,
-      previousState: "NEW",
-      reviewedAt: {
-        gte: startOfDayInTimeZone(now, timezone),
-        lte: endOfDayInTimeZone(now, timezone)
-      }
-    }
-  });
-}
-
 function serializeCardForReview(card: Card, settings: UserSettings, now: Date) {
   return {
     id: card.id,
+    revision: card.revision,
     word: card.word,
     normalizedWord: card.normalizedWord,
     partOfSpeech: card.partOfSpeech,
@@ -62,19 +36,30 @@ function serializeCardForReview(card: Card, settings: UserSettings, now: Date) {
   };
 }
 
-export async function getNextReviewCard(userId: string, deckId?: string | null) {
-  if (deckId) await assertDeckOwner(userId, deckId);
+export async function getNextReviewCard(
+  userId: string,
+  deckId?: string | null,
+  db: Prisma.TransactionClient = prisma
+) {
+  if (deckId) await assertDeckOwner(userId, deckId, db);
 
-  const settings = await getOrCreateSettings(userId);
+  const settings = await getOrCreateSettings(userId, undefined, db);
   const timezone = settings.timezone || "UTC";
   const now = new Date();
-  const reviewedToday = await getTodayReviewCount(userId, timezone);
+  const todayReviewFilter = {
+    userId,
+    reviewedAt: {
+      gte: startOfDayInTimeZone(now, timezone),
+      lte: endOfDayInTimeZone(now, timezone)
+    }
+  };
+  const reviewedToday = await db.review.count({ where: todayReviewFilter });
   if (reviewedToday >= settings.maxReviewsPerDay) {
     return { card: null, reason: "limit" as const };
   }
 
   const deckFilter = deckId ? { deckId } : { deck: { userId } };
-  const dueCard = await prisma.card.findFirst({
+  const dueCard = await db.card.findFirst({
     where: {
       ...deckFilter,
       state: { not: "NEW" },
@@ -87,13 +72,13 @@ export async function getNextReviewCard(userId: string, deckId?: string | null) 
     return { card: serializeCardForReview(dueCard, settings, now), reason: null };
   }
 
-  const newToday = await getTodayNewReviewCount(userId, timezone);
+  const newToday = await db.review.count({ where: { ...todayReviewFilter, previousState: "NEW" } });
   const newRemaining = Math.max(0, settings.newCardsPerDay - newToday);
   if (newRemaining <= 0) {
     return { card: null, reason: "new-limit" as const };
   }
 
-  const newCards = await prisma.card.findMany({
+  const newCards = await db.card.findMany({
     where: {
       ...deckFilter,
       state: "NEW",
@@ -119,33 +104,31 @@ export async function submitReview(
   userId: string,
   cardId: string,
   rating: FsrsRating,
-  responseTimeMs?: number
+  responseTimeMs?: number,
+  revision?: number,
+  db?: Prisma.TransactionClient
 ) {
-  const card = await prisma.card.findFirst({
-    where: { id: cardId, deck: { userId } },
-    include: { deck: true }
-  });
+  const saveReview = async (tx: Prisma.TransactionClient) => {
+    const card = await tx.card.findFirst({ where: { id: cardId, deck: { userId } } });
+    if (!card) throw new ApiError(404, "Карточка не найдена.", "CARD_NOT_FOUND");
+    if (revision !== undefined && revision !== card.revision) throw staleReviewError();
 
-  if (!card) {
-    throw new ApiError(404, "Карточка не найдена.", "CARD_NOT_FOUND");
-  }
+    const now = new Date();
+    if (
+      revision === undefined &&
+      card.dueAt > now &&
+      card.lastReviewedAt &&
+      now.getTime() - card.lastReviewedAt.getTime() < 30_000
+    ) {
+      throw new ApiError(409, "Ответ по этой карточке уже сохранен.", "REVIEW_ALREADY_SAVED");
+    }
 
-  const now = new Date();
-  if (
-    card.dueAt > now &&
-    card.lastReviewedAt &&
-    now.getTime() - card.lastReviewedAt.getTime() < 30_000
-  ) {
-    throw new ApiError(409, "Ответ по этой карточке уже сохранен.", "REVIEW_ALREADY_SAVED");
-  }
-
-  const settings = await getOrCreateSettings(userId);
-  const result = scheduleCard(toSchedulableCard(card), rating, now, settings.desiredRetention);
-
-  await prisma.$transaction([
-    prisma.card.update({
-      where: { id: card.id },
+    const settings = await getOrCreateSettings(userId, undefined, tx);
+    const result = scheduleCard(toSchedulableCard(card), rating, now, settings.desiredRetention);
+    const { count } = await tx.card.updateMany({
+      where: { id: card.id, revision: card.revision },
       data: {
+        revision: { increment: 1 },
         dueAt: result.dueAt,
         lastReviewedAt: now,
         state: result.state,
@@ -157,8 +140,10 @@ export async function submitReview(
         reps: { increment: 1 },
         lapses: { increment: result.lapsesDelta }
       }
-    }),
-    prisma.review.create({
+    });
+    if (count === 0) throw staleReviewError();
+
+    await tx.review.create({
       data: {
         cardId: card.id,
         userId,
@@ -174,12 +159,17 @@ export async function submitReview(
         difficulty: result.difficulty,
         stability: result.stability
       }
-    }),
-    prisma.deck.update({
+    });
+    await tx.deck.update({
       where: { id: card.deckId },
       data: { lastStudiedAt: now }
-    })
-  ]);
+    });
+    return result;
+  };
 
-  return result;
+  return db ? saveReview(db) : prisma.$transaction(saveReview);
+}
+
+function staleReviewError() {
+  return new ApiError(409, "Карточка изменилась. Обновите очередь повторений.", "REVIEW_STALE");
 }

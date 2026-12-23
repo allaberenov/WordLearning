@@ -24,9 +24,11 @@ export const deckCreateSchema = z.object({
 
 export const deckUpdateSchema = deckCreateSchema.partial();
 
+export const vocabularyInputSchema = z.string().trim().min(1).max(160);
+
 export const generateWordSchema = z.object({
   deckId: z.string().uuid(),
-  input: z.string().trim().min(1).max(160),
+  input: vocabularyInputSchema,
   force: z.boolean().optional().default(false)
 });
 
@@ -62,7 +64,8 @@ export const reviewRatingSchema = z.enum(["AGAIN", "HARD", "GOOD", "EASY"]);
 
 export const submitReviewSchema = z.object({
   rating: reviewRatingSchema,
-  responseTimeMs: z.number().int().min(0).max(10 * 60 * 1000).optional()
+  responseTimeMs: z.number().int().min(0).max(10 * 60 * 1000).optional(),
+  revision: z.number().int().min(0).max(2_147_483_647).optional()
 });
 
 export const sentenceCheckRequestSchema = z.object({

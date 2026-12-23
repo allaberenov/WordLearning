@@ -2,7 +2,7 @@ import { ApiError } from "@/lib/api";
 import { formatDurationRu } from "@/lib/duration";
 import { checkRateLimit, readPositiveIntEnv } from "@/lib/rate-limit";
 
-export type GroqOperation = "generate_card" | "sentence_check";
+export type GroqOperation = "generate_card" | "sentence_check" | "generate_lesson" | "grade_lesson";
 
 type QueueEntry = {
   operation: GroqOperation;

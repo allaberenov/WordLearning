@@ -68,17 +68,16 @@ export function getGenerationRateLimits() {
   };
 }
 
-export function requireGenerationRateLimit(userId: string, request: Request) {
-  const clientIp = getClientIp(request);
+export function requireGenerationRateLimit(userId: string) {
   const limits = getGenerationRateLimits();
 
   requireRateLimit(
-    `generation:minute:${userId}:${clientIp}`,
+    `generation:minute:${userId}`,
     limits.requestsPerMinute,
     60 * 1000
   );
   requireRateLimit(
-    `generation:day:${userId}:${clientIp}`,
+    `generation:day:${userId}`,
     limits.requestsPerDay,
     24 * 60 * 60 * 1000
   );

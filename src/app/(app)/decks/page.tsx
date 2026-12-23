@@ -1,3 +1,4 @@
+import { PracticeClient } from "@/components/practice/practice-client";
 import { DeckGrid } from "@/components/decks/deck-grid";
 import { DeckToolbar } from "@/components/decks/deck-toolbar";
 import { requireUser } from "@/lib/auth";
@@ -11,16 +12,20 @@ export default async function DecksPage({
   const user = await requireUser();
   const params = await searchParams;
   const sort = (params.sort || "lastActivity") as DeckSort;
+  const timezone = user.settings?.timezone || user.timezone || "UTC";
   const decks = await listDeckSummaries(
     user.id,
     ["name", "createdAt", "lastActivity"].includes(sort) ? sort : "lastActivity",
-    user.settings?.timezone || user.timezone || "UTC"
+    timezone
   );
 
   return (
     <div className="space-y-6">
-      <DeckToolbar />
-      <DeckGrid decks={decks} />
+      <PracticeClient decks={decks.map(({ id, name, cardCount }) => ({ id, name, cardCount }))} initialDeckId={decks.find((deck) => deck.cardCount)?.id} timezone={timezone} />
+      <section id="deck-list" className="space-y-6">
+        <DeckToolbar />
+        <DeckGrid decks={decks} />
+      </section>
     </div>
   );
 }

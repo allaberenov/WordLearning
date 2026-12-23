@@ -10,6 +10,7 @@ import {
 } from "@/lib/ai/rate-limit-headers";
 import { prisma } from "@/lib/prisma";
 import { ApiError } from "@/lib/api";
+import { requireGenerationRateLimit } from "@/lib/rate-limit";
 import {
   generatedCardSchema,
   sentenceCheckResultSchema,
@@ -1300,6 +1301,15 @@ export async function generateVocabularyCard(input: string) {
   }
 }
 
+export async function generateVocabularyCardForUser(userId: string, input: string) {
+  const cached = await getCachedVocabularyCard(input);
+  if (cached) return { card: cached, source: "cache" as const };
+
+  requireGenerationRateLimit(userId);
+  const card = await generateVocabularyCard(input);
+  return { card, source: "provider" as const };
+}
+
 export async function checkVocabularySentence(input: SentenceCheckInput) {
   let lastError: unknown;
 
@@ -1348,4 +1358,85 @@ export async function checkVocabularySentence(input: SentenceCheckInput) {
     "Не удалось проверить предложение. Попробуйте еще раз позже.",
     "SENTENCE_CHECK_INVALID_RESPONSE"
   );
+}
+
+export async function requestPracticeJson(
+  operation: "generate_lesson" | "grade_lesson",
+  instructions: string,
+  input: unknown,
+  ollamaFormat?: Record<string, unknown>
+): Promise<unknown> {
+  const maxTokens = operation === "generate_lesson" ? 2800 : 550;
+  const signal = AbortSignal.timeout(getProviderTimeoutMs());
+  const messages = [
+    { role: "system" as const, content: instructions },
+    { role: "user" as const, content: JSON.stringify(input) }
+  ];
+
+  try {
+    let content: string | undefined | null;
+    switch (getProvider()) {
+      case "groq": {
+        const model = operation === "generate_lesson" ? getGroqModel() : getGroqSentenceModel();
+        const body = {
+          model, messages, temperature: 0.2, max_completion_tokens: maxTokens,
+          response_format: { type: "json_object" },
+          ...(supportsGroqReasoningEffortNone(model) ? { reasoning_effort: "none" } : {})
+        };
+        const { response, payload, rateLimitDetails } = await requestGroqCompletion(
+          operation, model, body, signal, { requestId: randomUUID(), attempt: 1 }
+        );
+        if (response.status === 429) throw buildGroqRateLimitError(rateLimitDetails);
+        if (!response.ok) throw new Error(`Groq HTTP ${response.status}`);
+        content = payload?.choices?.[0]?.message?.content;
+        break;
+      }
+      case "gemini": {
+        const response = await fetch(`${getGeminiBaseUrl()}/${getGeminiModelPath()}:generateContent`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-goog-api-key": getGeminiApiKey() },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: instructions }] },
+            contents: [{ role: "user", parts: [{ text: messages[1].content }] }],
+            generationConfig: { responseMimeType: "application/json", temperature: 0.2, maxOutputTokens: maxTokens * 3 }
+          }),
+          signal
+        });
+        if (!response.ok) throw new Error(`Gemini HTTP ${response.status}`);
+        const payload = await response.json() as { candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[] };
+        content = payload.candidates?.[0]?.content?.parts?.filter((part) => !part.thought).map((part) => part.text).join("");
+        break;
+      }
+      case "ollama": {
+        const response = await fetch(`${getOllamaBaseUrl()}/api/chat`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model: getOllamaModel(), messages, stream: false, format: ollamaFormat ?? "json",
+            options: { temperature: 0.15, num_predict: operation === "generate_lesson" ? 850 : 180 }
+          }),
+          signal
+        });
+        if (!response.ok) throw new Error(`Ollama HTTP ${response.status}`);
+        const payload = await response.json() as { message?: { content?: string } };
+        content = payload.message?.content;
+        break;
+      }
+      default: {
+        const response = await getClient().chat.completions.create({
+          model: getModel(), messages, response_format: { type: "json_object" },
+          max_completion_tokens: maxTokens
+        }, { signal, maxRetries: 0 });
+        content = response.choices[0]?.message.content;
+      }
+    }
+    return JSON.parse(extractJsonObject(content ?? ""));
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    if (signal.aborted) {
+      throw new ApiError(504, "ИИ не ответил вовремя. Попробуйте ещё раз.", "PRACTICE_AI_TIMEOUT");
+    }
+    console.warn("Practice AI request failed", { provider: getProvider(), operation, error: error instanceof Error ? error.name : "Unknown" });
+    throw new ApiError(502, "Не удалось получить ответ от ИИ. Попробуйте ещё раз.", "PRACTICE_AI_ERROR");
+  }
 }

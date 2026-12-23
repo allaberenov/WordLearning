@@ -7,6 +7,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { FlipRevealCard } from "@/components/cards/flip-reveal-card";
+import { useToast } from "@/components/providers/toast-provider";
 import { SentenceChecker } from "@/components/review/sentence-checker";
 import { classifyTypedAnswer } from "@/lib/utils";
 import { ratingLabels } from "@/lib/labels";
@@ -18,6 +19,7 @@ type Preview = {
 
 type ReviewCard = {
   id: string;
+  revision: number;
   word: string;
   normalizedWord: string;
   partOfSpeech: string;
@@ -57,6 +59,7 @@ export function ReviewClient({
   reviewMode: "FLASHCARD" | "WRITE" | "MIXED";
   pronunciationEnabled: boolean;
 }) {
+  const { toast } = useToast();
   const [card, setCard] = useState<ReviewCard | null>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -146,9 +149,14 @@ export function ReviewClient({
       const response = await fetch(`/api/review/${card.id}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rating, responseTimeMs: Date.now() - startedAt })
+        body: JSON.stringify({ rating, responseTimeMs: Date.now() - startedAt, revision: card.revision })
       });
       const payload = await response.json();
+      if (response.status === 409 && payload.code === "REVIEW_STALE") {
+        toast({ title: "Карточка изменилась", description: "Обновляем очередь повторений." });
+        await loadNext();
+        return;
+      }
       if (!response.ok) {
         setError(payload.error || "Не удалось сохранить ответ.");
         return;

@@ -10,6 +10,7 @@ import {
   Repeat2,
   Settings,
   ShieldCheck,
+  Sparkles,
   UsersRound
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -19,6 +20,7 @@ import { useToast } from "@/components/providers/toast-provider";
 
 const baseNavItems = [
   { href: "/decks", label: "Наборы", icon: BookOpen },
+  { href: "/practice", label: "Практика", icon: Sparkles },
   { href: "/review", label: "Повторение", icon: Repeat2 },
   { href: "/stats", label: "Статистика", icon: BarChart3 },
   { href: "/teacher", label: "Преподаватель", icon: UsersRound },
@@ -48,13 +50,13 @@ export function AppShell({
   }
 
   return (
-    <div className="min-h-screen pb-20 md:pb-0">
+    <div className="min-h-screen pb-20 lg:pb-0">
       <header className="sticky top-0 z-40 border-b border-border bg-background-secondary/90 backdrop-blur">
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6">
           <Link href="/decks" className="focus-ring flex items-center gap-2 rounded-md">
             <BrandLogo compact />
           </Link>
-          <nav className="hidden items-center gap-1 md:flex">
+          <nav className="hidden items-center gap-1 lg:flex">
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
@@ -83,7 +85,7 @@ export function AppShell({
           <div className="flex min-w-0 items-center gap-2">
             <Link
               href="/profile"
-              className="focus-ring hidden min-w-0 max-w-48 items-center gap-2 rounded-md px-2 py-1.5 text-sm text-muted-foreground hover:bg-surface-hover hover:text-foreground lg:flex"
+              className="focus-ring hidden min-w-0 max-w-48 items-center gap-2 rounded-md px-2 py-1.5 text-sm text-muted-foreground hover:bg-surface-hover hover:text-foreground xl:flex"
             >
               <CircleUserRound className="h-4 w-4 shrink-0" />
               <span className="truncate">{user.name || user.email}</span>
@@ -98,7 +100,7 @@ export function AppShell({
       <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:py-8">{children}</main>
 
       <nav
-        className="fixed inset-x-0 bottom-0 z-40 grid border-t border-border bg-card md:hidden"
+        className="fixed inset-x-0 bottom-0 z-40 grid border-t border-border bg-card lg:hidden"
         style={{ gridTemplateColumns: `repeat(${navItems.length}, minmax(0, 1fr))` }}
       >
         {navItems.map((item) => {

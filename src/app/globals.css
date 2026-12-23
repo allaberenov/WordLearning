@@ -112,3 +112,8 @@ textarea {
     transition-duration: 0.01ms !important;
   }
 }
+
+@keyframes practice-enter {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}

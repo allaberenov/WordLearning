@@ -1,7 +1,8 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 
-export async function getOrCreateSettings(userId: string, timezone = "UTC") {
-  return prisma.userSettings.upsert({
+export async function getOrCreateSettings(userId: string, timezone = "UTC", db: Prisma.TransactionClient = prisma) {
+  return db.userSettings.upsert({
     where: { userId },
     update: {},
     create: {

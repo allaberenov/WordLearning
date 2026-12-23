@@ -69,15 +69,11 @@ describe("validation and text comparison", () => {
   it("rate limits generation requests by minute and day", () => {
     const originalRpm = process.env.GENERATION_RATE_LIMIT_RPM;
     const originalRpd = process.env.GENERATION_RATE_LIMIT_RPD;
-    const request = new Request("http://localhost/api/generate", {
-      headers: { "x-forwarded-for": "203.0.113.31" }
-    });
-
     try {
       process.env.GENERATION_RATE_LIMIT_RPM = "1";
       process.env.GENERATION_RATE_LIMIT_RPD = "1";
-      requireGenerationRateLimit("rate-limit-test-user", request);
-      expect(() => requireGenerationRateLimit("rate-limit-test-user", request)).toThrow(ApiError);
+      requireGenerationRateLimit("rate-limit-test-user");
+      expect(() => requireGenerationRateLimit("rate-limit-test-user")).toThrow(ApiError);
     } finally {
       restoreEnv("GENERATION_RATE_LIMIT_RPM", originalRpm);
       restoreEnv("GENERATION_RATE_LIMIT_RPD", originalRpd);
