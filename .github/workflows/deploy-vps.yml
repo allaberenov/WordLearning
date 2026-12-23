@@ -2,22 +2,28 @@ name: Deploy VPS
 
 on:
   workflow_dispatch:
+    inputs:
+      image_sha:
+        description: Published commit SHA. Leave empty to deploy the selected branch head.
+        required: false
+        type: string
   push:
     branches:
       - main
       - master
 
 concurrency:
-  group: deploy-vps
-  cancel-in-progress: true
+  group: ${{ github.event_name == 'push' && format('vps-build-{0}', github.ref) || format('vps-manual-{0}', github.run_id) }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
-  packages: write
+  packages: read
 
 jobs:
   test:
     name: Test
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -42,12 +48,13 @@ jobs:
 
   build_image:
     name: Build and Push Image
+    if: github.event_name == 'push'
     needs: test
+    permissions:
+      contents: read
+      packages: write
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    outputs:
-      image: ${{ steps.image.outputs.image }}
-      image_tag: ${{ steps.image.outputs.image_tag }}
 
     steps:
       - name: Checkout
@@ -61,8 +68,6 @@ jobs:
           image_tag="${image}:${GITHUB_SHA}"
           echo "image=${image}" >> "$GITHUB_OUTPUT"
           echo "image_tag=${image_tag}" >> "$GITHUB_OUTPUT"
-          echo "IMAGE=${image}"
-          echo "IMAGE_TAG=${image_tag}"
 
       - name: Setup Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -88,185 +93,87 @@ jobs:
   deploy_vps:
     name: Deploy to VPS
     needs: build_image
+    if: >-
+      ${{ !cancelled() &&
+          ((github.event_name == 'push' && vars.AUTO_DEPLOY == 'true' && needs.build_image.result == 'success') ||
+           (github.event_name == 'workflow_dispatch' &&
+            (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    concurrency:
+      group: vps-production
+      cancel-in-progress: false
 
     steps:
-      - name: Checkout
+      - name: Checkout release history
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve release
+        id: release
+        env:
+          REQUESTED_SHA: ${{ inputs.image_sha }}
+        run: |
+          set -euo pipefail
+          sha="${GITHUB_SHA}"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && -n "$REQUESTED_SHA" ]]; then
+            sha="$REQUESTED_SHA"
+          fi
+          if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            printf '%s\n' 'Enter a full 40-character commit SHA.' >&2
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$sha" "$GITHUB_SHA"; then
+            printf '%s\n' 'The commit must belong to the selected production branch.' >&2
+            exit 1
+          fi
+          printf 'sha=%s\nimage=ghcr.io/%s:%s\n' "$sha" "${GITHUB_REPOSITORY,,}" "$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Check that the image was published
+        env:
+          APP_IMAGE: ${{ steps.release.outputs.image }}
+        run: |
+          set -euo pipefail
+          if ! docker buildx imagetools inspect "$APP_IMAGE" >/dev/null; then
+            printf '%s\n' 'The image is unavailable in GHCR. Check the build run for this commit and registry permissions.' >&2
+            exit 1
+          fi
 
       - name: Configure SSH
         env:
-          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
-          VPS_HOST: ${{ vars.VPS_HOST }}
-          VPS_PORT: ${{ vars.VPS_PORT || '22' }}
+          VPS_SSH_KEY: ${{ secrets.VPS_CI_SSH_KEY }}
+          VPS_SSH_KNOWN_HOSTS: ${{ vars.VPS_SSH_KNOWN_HOSTS }}
         run: |
           set -euo pipefail
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/vps_key
-          chmod 600 ~/.ssh/vps_key
-          ssh-keyscan -p "$VPS_PORT" "$VPS_HOST" >> ~/.ssh/known_hosts
+          : "${VPS_SSH_KEY:?Configure the VPS_CI_SSH_KEY repository secret}"
+          : "${VPS_SSH_KNOWN_HOSTS:?Configure the VPS_SSH_KNOWN_HOSTS repository variable}"
+          install -d -m 700 ~/.ssh
+          umask 077
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/vps_ci_key
+          printf '%s\n' "$VPS_SSH_KNOWN_HOSTS" > ~/.ssh/vps_known_hosts
 
-      - name: Create remote directories
-        env:
-          VPS_HOST: ${{ vars.VPS_HOST }}
-          VPS_USER: ${{ vars.VPS_USER }}
-          VPS_PORT: ${{ vars.VPS_PORT || '22' }}
-          VPS_APP_DIR: ${{ vars.VPS_APP_DIR }}
-        run: |
-          set -euo pipefail
-          ssh -i ~/.ssh/vps_key -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" \
-            "mkdir -p '$VPS_APP_DIR/docker' '$VPS_APP_DIR/scripts'"
-
-      - name: Write production env
-        env:
-          APP_IMAGE: ${{ needs.build_image.outputs.image_tag }}
-          APP_BIND: ${{ secrets.APP_BIND }}
-          APP_PORT: ${{ secrets.APP_PORT }}
-          RUN_MIGRATIONS: ${{ vars.RUN_MIGRATIONS || 'true' }}
-          POSTGRES_DB: ${{ secrets.POSTGRES_DB }}
-          POSTGRES_USER: ${{ secrets.POSTGRES_USER }}
-          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
-          AUTH_SECRET: ${{ secrets.AUTH_SECRET }}
-          ADMIN_EMAILS: ${{ vars.ADMIN_EMAILS }}
-          AI_PROVIDER: ${{ secrets.AI_PROVIDER }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
-          GEMINI_BASE_URL: ${{ vars.GEMINI_BASE_URL }}
-          GEMINI_TIMEOUT_MS: ${{ vars.GEMINI_TIMEOUT_MS }}
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          GROQ_MODEL: ${{ vars.GROQ_MODEL || 'qwen/qwen3.8-27b' }}
-          GROQ_SENTENCE_MODEL: ${{ vars.GROQ_SENTENCE_MODEL || 'qwen/qwen3.8-27b' }}
-          GROQ_BASE_URL: ${{ vars.GROQ_BASE_URL || 'https://api.groq.com/openai/v1' }}
-          GROQ_TIMEOUT_MS: ${{ vars.GROQ_TIMEOUT_MS || '20000' }}
-          GROQ_MAX_CONCURRENCY: ${{ vars.GROQ_MAX_CONCURRENCY || '1' }}
-          GROQ_QUEUE_MAX_SIZE: ${{ vars.GROQ_QUEUE_MAX_SIZE || '20' }}
-          GROQ_QUEUE_TIMEOUT_MS: ${{ vars.GROQ_QUEUE_TIMEOUT_MS || '15000' }}
-          GROQ_GLOBAL_RPM: ${{ vars.GROQ_GLOBAL_RPM || '25' }}
-          GROQ_GLOBAL_RPD: ${{ vars.GROQ_GLOBAL_RPD || '900' }}
-          GENERATION_RATE_LIMIT_RPM: ${{ vars.GENERATION_RATE_LIMIT_RPM || '5' }}
-          GENERATION_RATE_LIMIT_RPD: ${{ vars.GENERATION_RATE_LIMIT_RPD || '200' }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          OPENAI_MODEL: ${{ vars.OPENAI_MODEL || 'gpt-4o-mini' }}
-          DOMAIN: ${{ vars.DOMAIN }}
-          WWW_DOMAIN: ${{ vars.WWW_DOMAIN }}
-        run: |
-          set -euo pipefail
-          {
-            printf 'APP_IMAGE=%s\n' "$APP_IMAGE"
-            printf 'APP_BIND=%s\n' "${APP_BIND:-0.0.0.0}"
-            printf 'APP_PORT=%s\n' "${APP_PORT:-3000}"
-            printf 'RUN_MIGRATIONS=%s\n' "${RUN_MIGRATIONS:-true}"
-            printf '\n'
-            printf 'POSTGRES_DB=%s\n' "$POSTGRES_DB"
-            printf 'POSTGRES_USER=%s\n' "$POSTGRES_USER"
-            printf 'POSTGRES_PASSWORD=%s\n' "$POSTGRES_PASSWORD"
-            printf '\n'
-            printf 'AUTH_SECRET=%s\n' "$AUTH_SECRET"
-            printf 'ADMIN_EMAILS=%s\n' "${ADMIN_EMAILS:-}"
-            printf '\n'
-            printf 'AI_PROVIDER=%s\n' "${AI_PROVIDER:-gemini}"
-            printf 'GEMINI_API_KEY=%s\n' "$GEMINI_API_KEY"
-            printf 'GEMINI_MODEL=%s\n' "${GEMINI_MODEL:-gemini-flash-latest}"
-            printf 'GEMINI_BASE_URL=%s\n' "${GEMINI_BASE_URL:-https://generativelanguage.googleapis.com/v1beta}"
-            printf 'GEMINI_TIMEOUT_MS=%s\n' "${GEMINI_TIMEOUT_MS:-30000}"
-            printf '\n'
-            printf 'GROQ_API_KEY=%s\n' "${GROQ_API_KEY:-}"
-            printf 'GROQ_MODEL=%s\n' "${GROQ_MODEL:-qwen/qwen3.8-27b}"
-            printf 'GROQ_SENTENCE_MODEL=%s\n' "${GROQ_SENTENCE_MODEL:-qwen/qwen3.8-27b}"
-            printf 'GROQ_BASE_URL=%s\n' "${GROQ_BASE_URL:-https://api.groq.com/openai/v1}"
-            printf 'GROQ_TIMEOUT_MS=%s\n' "${GROQ_TIMEOUT_MS:-20000}"
-            printf 'GROQ_MAX_CONCURRENCY=%s\n' "${GROQ_MAX_CONCURRENCY:-1}"
-            printf 'GROQ_QUEUE_MAX_SIZE=%s\n' "${GROQ_QUEUE_MAX_SIZE:-20}"
-            printf 'GROQ_QUEUE_TIMEOUT_MS=%s\n' "${GROQ_QUEUE_TIMEOUT_MS:-15000}"
-            printf 'GROQ_GLOBAL_RPM=%s\n' "${GROQ_GLOBAL_RPM:-25}"
-            printf 'GROQ_GLOBAL_RPD=%s\n' "${GROQ_GLOBAL_RPD:-900}"
-            printf '\n'
-            printf 'GENERATION_RATE_LIMIT_RPM=%s\n' "${GENERATION_RATE_LIMIT_RPM:-5}"
-            printf 'GENERATION_RATE_LIMIT_RPD=%s\n' "${GENERATION_RATE_LIMIT_RPD:-200}"
-            printf '\n'
-            printf 'OPENAI_API_KEY=%s\n' "${OPENAI_API_KEY:-}"
-            printf 'OPENAI_MODEL=%s\n' "${OPENAI_MODEL:-gpt-4o-mini}"
-            if [ -n "${DOMAIN:-}" ]; then
-              printf '\nDOMAIN=%s\n' "$DOMAIN"
-            fi
-            if [ -n "${WWW_DOMAIN:-}" ]; then
-              printf 'WWW_DOMAIN=%s\n' "$WWW_DOMAIN"
-            fi
-          } > .env.production
-
-      - name: Upload deploy files
-        env:
-          VPS_HOST: ${{ vars.VPS_HOST }}
-          VPS_USER: ${{ vars.VPS_USER }}
-          VPS_PORT: ${{ vars.VPS_PORT || '22' }}
-          VPS_APP_DIR: ${{ vars.VPS_APP_DIR }}
-        run: |
-          set -euo pipefail
-          scp -i ~/.ssh/vps_key -P "$VPS_PORT" \
-            docker-compose.prod.yml \
-            docker-compose.caddy.yml \
-            .env.production \
-            "$VPS_USER@$VPS_HOST:$VPS_APP_DIR/"
-          scp -i ~/.ssh/vps_key -P "$VPS_PORT" \
-            docker/Caddyfile \
-            "$VPS_USER@$VPS_HOST:$VPS_APP_DIR/docker/Caddyfile"
-          scp -i ~/.ssh/vps_key -P "$VPS_PORT" \
-            scripts/deploy-vps.sh \
-            "$VPS_USER@$VPS_HOST:$VPS_APP_DIR/scripts/deploy-vps.sh"
-          ssh -i ~/.ssh/vps_key -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" \
-            "chmod 600 '$VPS_APP_DIR/.env.production' && chmod +x '$VPS_APP_DIR/scripts/deploy-vps.sh'"
-
-      - name: Login to GHCR on VPS
+      - name: Deploy and check app
         env:
           GHCR_TOKEN: ${{ github.token }}
           GHCR_USER: ${{ github.actor }}
+          RELEASE_SHA: ${{ steps.release.outputs.sha }}
           VPS_HOST: ${{ vars.VPS_HOST }}
           VPS_USER: ${{ vars.VPS_USER }}
           VPS_PORT: ${{ vars.VPS_PORT || '22' }}
         run: |
           set -euo pipefail
-          printf '%s\n' "$GHCR_TOKEN" | ssh -i ~/.ssh/vps_key -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" \
-            "docker login ghcr.io -u '$GHCR_USER' --password-stdin"
-
-      - name: Deploy containers
-        env:
-          VPS_HOST: ${{ vars.VPS_HOST }}
-          VPS_USER: ${{ vars.VPS_USER }}
-          VPS_PORT: ${{ vars.VPS_PORT || '22' }}
-          VPS_APP_DIR: ${{ vars.VPS_APP_DIR }}
-          VPS_ENABLE_CADDY: "true"
-        run: |
-          set -euo pipefail
-          ssh -i ~/.ssh/vps_key -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" \
-            "cd '$VPS_APP_DIR' && ENABLE_CADDY='$VPS_ENABLE_CADDY' ./scripts/deploy-vps.sh"
-
-      - name: Logout from GHCR on VPS
-        if: always()
-        env:
-          VPS_HOST: ${{ vars.VPS_HOST }}
-          VPS_USER: ${{ vars.VPS_USER }}
-          VPS_PORT: ${{ vars.VPS_PORT || '22' }}
-        run: |
-          set -euo pipefail
-          ssh -i ~/.ssh/vps_key -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" \
-            "docker logout ghcr.io || true" || true
-
-      - name: Health check
-        env:
-          VPS_HEALTHCHECK_URL: ${{ secrets.VPS_HEALTHCHECK_URL }}
-        run: |
-          set -euo pipefail
-          if [ -z "${VPS_HEALTHCHECK_URL:-}" ]; then
-            echo "VPS_HEALTHCHECK_URL is not set, skipping health check"
-            exit 0
-          fi
-          for i in {1..30}; do
-            if curl -fsS "$VPS_HEALTHCHECK_URL/login" >/dev/null; then
-              exit 0
-            fi
-            sleep 2
-          done
-          echo "Health check failed"
-          exit 1
+          : "${VPS_HOST:?Configure the VPS_HOST repository variable}"
+          : "${VPS_USER:?Configure the VPS_USER repository variable}"
+          printf '%s\n' "$GHCR_TOKEN" | ssh -i ~/.ssh/vps_ci_key -p "$VPS_PORT" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile=~/.ssh/vps_known_hosts -o ConnectTimeout=10 \
+            -- "$VPS_USER@$VPS_HOST" "deploy $RELEASE_SHA $GHCR_USER"

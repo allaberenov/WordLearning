@@ -198,9 +198,9 @@ The VPS workflow is split into three stages:
 
 1. Run type checks and tests.
 2. Build and push a Docker image to GitHub Container Registry.
-3. Pull the image on the VPS and restart the production containers.
+3. Deploy the published image to the VPS when the repository variable `AUTO_DEPLOY` is `true`.
 
-Deployment uses the image tag based on the commit SHA and keeps secrets in GitHub Actions variables and secrets.
+To deploy an already published image manually, open **Actions → Deploy VPS → Run workflow**. The VPS keeps its existing runtime configuration and uses the commit SHA to select the image.
 
 ## Version
 

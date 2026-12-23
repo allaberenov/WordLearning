@@ -168,130 +168,15 @@ For public production, avoid keeping the demo user with this password.
 
 ## CI/CD With GitHub Actions
 
-The repository includes two workflows:
+- `.github/workflows/ci.yml` runs pull request checks.
+- Pushes to `main` or `master` run **Test** and **Build and Push Image** in `.github/workflows/deploy-vps.yml`. Images are tagged with the commit SHA.
+- **Deploy to VPS** runs after a successful build when the repository variable `AUTO_DEPLOY` is `true`. With `false` or an empty value, the run ends after publishing the image.
 
-- `.github/workflows/ci.yml` runs PR checks.
-- `.github/workflows/deploy-vps.yml` runs the production pipeline on push/manual trigger:
-  1. `test` runs typecheck and unit tests.
-  2. `build_image` builds the Docker image and pushes it to GitHub Container Registry.
-  3. `deploy_vps` logs into GHCR on the VPS, pulls the published image, and runs Docker Compose.
+### GitHub Actions settings
 
-### Required GitHub Secrets
+In **Settings → Secrets and variables → Actions**, set the repository secret `VPS_CI_SSH_KEY` to the private key for the restricted deployment account. Add repository variables `VPS_HOST`, `VPS_USER`, and `VPS_SSH_KNOWN_HOSTS`. Use the verified SSH host key in OpenSSH known-hosts format. Set `VPS_PORT` when SSH runs on a port other than `22`.
 
-Add these in GitHub:
-
-```text
-Settings -> Secrets and variables -> Actions -> New repository secret
-```
-
-Required repository variables:
-
-```text
-VPS_HOST
-VPS_USER
-VPS_APP_DIR
-ADMIN_EMAILS
-GEMINI_BASE_URL
-GEMINI_MODEL
-GEMINI_TIMEOUT_MS
-GROQ_BASE_URL
-GROQ_MODEL
-GROQ_SENTENCE_MODEL
-GROQ_TIMEOUT_MS
-GROQ_MAX_CONCURRENCY
-GROQ_QUEUE_MAX_SIZE
-GROQ_QUEUE_TIMEOUT_MS
-GROQ_GLOBAL_RPM
-GROQ_GLOBAL_RPD
-GENERATION_RATE_LIMIT_RPM
-GENERATION_RATE_LIMIT_RPD
-```
-
-Optional repository variables:
-
-```text
-VPS_PORT
-VPS_ENABLE_CADDY
-VPS_HEALTHCHECK_URL
-DOMAIN
-RUN_MIGRATIONS
-OPENAI_MODEL
-```
-
-Required repository secrets:
-
-```text
-VPS_SSH_KEY
-APP_BIND
-APP_PORT
-AUTH_SECRET
-AI_PROVIDER
-GEMINI_API_KEY
-GROQ_API_KEY
-POSTGRES_DB
-POSTGRES_USER
-POSTGRES_PASSWORD
-```
-
-`VPS_PORT` defaults to `22`.
-
-`VPS_APP_DIR` example:
-
-```text
-/opt/word_learning
-```
-
-`VPS_HEALTHCHECK_URL` examples:
-
-```text
-http://1.2.3.4:3000
-https://words.example.com
-```
-
-The workflow creates `.env.production` on the VPS from these secrets and variables. The generated file has this shape:
-
-```env
-APP_IMAGE=ghcr.io/allaberenov/wordlearning:<commit-sha>
-APP_BIND=<APP_BIND>
-APP_PORT=<APP_PORT>
-RUN_MIGRATIONS=true
-
-POSTGRES_DB=<POSTGRES_DB>
-POSTGRES_USER=<POSTGRES_USER>
-POSTGRES_PASSWORD=<POSTGRES_PASSWORD>
-
-AUTH_SECRET=<AUTH_SECRET>
-ADMIN_EMAILS=<ADMIN_EMAILS>
-
-AI_PROVIDER=gemini
-GEMINI_API_KEY=<GEMINI_API_KEY>
-GEMINI_MODEL=<GEMINI_MODEL>
-GEMINI_BASE_URL=<GEMINI_BASE_URL>
-GEMINI_TIMEOUT_MS=<GEMINI_TIMEOUT_MS>
-
-GROQ_API_KEY=<GROQ_API_KEY>
-GROQ_MODEL=qwen/qwen3.8-27b
-GROQ_SENTENCE_MODEL=qwen/qwen3.8-27b
-GROQ_BASE_URL=https://api.groq.com/openai/v1
-GROQ_TIMEOUT_MS=20000
-GROQ_MAX_CONCURRENCY=1
-GROQ_QUEUE_MAX_SIZE=20
-GROQ_QUEUE_TIMEOUT_MS=15000
-GROQ_GLOBAL_RPM=25
-GROQ_GLOBAL_RPD=900
-
-GENERATION_RATE_LIMIT_RPM=5
-GENERATION_RATE_LIMIT_RPD=200
-
-OPENAI_API_KEY=
-OPENAI_MODEL=gpt-4o-mini
-```
-
-`ADMIN_EMAILS` is a comma-separated allowlist. Example:
-
-```env
-ADMIN_EMAILS=your-admin-email@example.com,second-admin@example.com
-```
+Set `AUTO_DEPLOY` to `true` for automatic deployment or `false` for manual releases. Keep database passwords, authentication secrets and provider configuration in the existing `.env.production` on the VPS. Image deployments update only `APP_IMAGE` after the health check.
 
 ### Groq Rate Limits
 
@@ -314,59 +199,19 @@ GENERATION_RATE_LIMIT_RPD=200
 
 The current limiter is in-memory and works only inside one Node.js process. For multiple replicas, move these counters and the queue to Redis or another shared external store.
 
-If using Caddy/HTTPS, add a GitHub Actions variable:
+### Attach CI to the existing VPS stack
+
+Run the initial Docker Compose setup before enabling CI. Install `scripts/deploy-vps-image.sh` as `/usr/local/sbin/dublind-ci-deploy` and give the dedicated CI public key a forced command in the deployment user's `authorized_keys`. The command arguments identify the existing application directory, Compose project, GHCR repository and public login URL.
 
 ```text
-Settings -> Secrets and variables -> Actions -> Variables
-VPS_ENABLE_CADDY=true
+restrict,command="/usr/local/sbin/dublind-ci-deploy /opt/dublind/release-20261222 dublind ghcr.io/allaberenov/wordlearning https://dublind.ru/login" ssh-ed25519 <CI public key>
 ```
 
-And add these variables:
+The `preflight` SSH command checks the running stack, database migration history and login URL. The deployment command checks the image against the database's applied migrations, replaces only the app container and checks the public login page. If the check fails, it restarts the previous app.
 
-```env
-DOMAIN=dublind.ru
-APP_BIND=127.0.0.1
-```
+### Run a manual release
 
-For `dublind.ru`, create DNS records at your DNS provider:
-
-```text
-Type: A
-Name: @
-Value: 91.198.166.61
-
-Type: A
-Name: www
-Value: 91.198.166.61
-```
-
-### SSH Key
-
-Generate a deploy key locally:
-
-```bash
-ssh-keygen -t ed25519 -C "github-actions-word-learning" -f ./word_learning_deploy_key
-```
-
-Put the public key on the VPS:
-
-```bash
-ssh-copy-id -i ./word_learning_deploy_key.pub user@your-vps-ip
-```
-
-Put the private key content into GitHub secret `VPS_SSH_KEY`:
-
-```bash
-cat ./word_learning_deploy_key
-```
-
-### Deploy
-
-Deployment runs automatically on push to `main`, and can also be started manually:
-
-```text
-GitHub -> Actions -> Deploy VPS -> Run workflow
-```
+Open **Actions → Deploy VPS → Run workflow** and select `main` or `master`. Leave `image_sha` empty to deploy that branch's current commit, or pass the full SHA of a previously built commit on the branch. Run the deployment after its image is available in GHCR. A manual release runs the deploy job alone.
 
 ## Alternative: Vercel + Managed PostgreSQL
 
