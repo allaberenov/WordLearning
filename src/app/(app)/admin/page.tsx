@@ -1,9 +1,10 @@
 import { Activity, BookOpen, Layers3, RotateCcw, UsersRound } from "lucide-react";
+import { DeleteUserDialog } from "@/components/admin/delete-user-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ProgressBar } from "@/components/ui/progress-bar";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { getAdminOverview, requireAdminUser } from "@/lib/admin";
+import { getAdminOverview, isAdminEmail, requireAdminUser } from "@/lib/admin";
 import { formatDateRu } from "@/lib/date";
 import { cardStateLabels } from "@/lib/labels";
 
@@ -81,6 +82,7 @@ export default async function AdminPage() {
                           <div className="mt-1 text-xs text-muted-foreground">
                             Создан: {formatDateRu(user.createdAt)}
                           </div>
+                          {!isAdminEmail(user.email) ? <DeleteUserDialog userId={user.id} email={user.email} /> : null}
                         </TableCell>
                         <TableCell className="min-w-40 align-top">
                           <div className="text-sm">
